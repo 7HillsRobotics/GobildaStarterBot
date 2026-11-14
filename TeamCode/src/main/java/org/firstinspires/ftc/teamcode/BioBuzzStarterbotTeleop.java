@@ -20,40 +20,48 @@
  *   SOFTWARE.
  */
 
-
 package org.firstinspires.ftc.teamcode;
 
 import static com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.BRAKE;
 
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
-import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
-
+import com.qualcomm.robotcore.util.ElapsedTime;
+import com.qualcomm.robotcore.util.Range;
 
 /*
- * This file includes a teleop (driver-controlled) file for the goBILDA® StarterBot for the
- * 2026-2027 FIRST® Tech Challenge. It leverages a differential/Skid-Steer system for robot mobility,
- * one motor driving an intake roller, two servos which pull elements out of corners, and a high-speed
- * launcher motor.
+ * ============================  TWO-DRIVER TELEOP (shared base)  ============================
+ * Pick "BioBuzz Teleop BLUE" or "BioBuzz Teleop RED" on the Driver Station; both extend this class.
+ * All tunable numbers are in BioBuzzConfig.java.
  *
- * Likely the most niche concept we'll use in this example is closed-loop motor velocity control.
- * This control method reads the current speed as reported by the motor's encoder and applies a varying
- * amount of power to reach, and then hold a target velocity. The FTC SDK calls this control method
- * "RUN_USING_ENCODER". This contrasts to the default "RUN_WITHOUT_ENCODER" where you control the power
- * applied to the motor directly.
- * Since the dynamics of a launcher wheel system varies greatly from those of most other FTC mechanisms,
- * we will also need to adjust the "PIDF" coefficients with some that are a better fit for our application.
+ * DRIVER 1 (gamepad1) - DRIVES
+ *   Left stick Y ......... forward / back
+ *   Right stick X ........ turn
+ *   Left bumper (hold) ... precision mode (40% speed)
+ *   Right bumper (hold) .. AUTO-AIM: robot turns itself to face YOUR alliance's hive tags.
+ *                          You keep driving forward/back; the robot handles the turning.
+ *                          Controller rumbles when you are lined up.
+ *
+ * DRIVER 2 (gamepad2) - INTERNALS
+ *   Right trigger ........ intake in            Left trigger ... intake reverse (unjam)
+ *   A .................... toggle continuous intake
+ *   Right bumper (hold) .. spin up launcher; windmill auto-feeds as soon as launcher is ready
+ *   Left bumper (hold) ... (with right bumper) FORCE feed even if launcher is not "ready"
+ *   X .................... toggle AUTO speed (from camera distance) / MANUAL speed
+ *   D-pad Up / Down ...... AUTO mode: trim speed +/- one step; MANUAL mode: raise/lower speed
+ *   Y .................... reset trim / manual speed to default
+ *   Controller rumbles when launcher is ready to fire.
  */
+public abstract class BioBuzzStarterbotTeleop extends OpMode {
 
-@TeleOp(name = "BioBuzz StarterBot Teleop", group = "StarterBot")
-//@Disabled
-public class BioBuzzStarterbotTeleop extends OpMode {
+    /** Which alliance's hive tags to aim at. */
+    protected abstract BioBuzzConfig.Alliance getAlliance();
 
-    // Declare OpMode members.
+    // ---------------- Hardware ----------------
     private DcMotor leftDrive = null;
     private DcMotor rightDrive = null;
     private DcMotorEx launcher = null;
@@ -62,225 +70,257 @@ public class BioBuzzStarterbotTeleop extends OpMode {
     private CRServo rightIntakeServo = null;
     private CRServo windmillServo = null;
 
-    /*
-     * These two variables are used to control the velocity of the launcher motor.
-     * They are both in encoder ticks per second. The motors we use in the FIRST Tech Challenge
-     * have encoders with a resolution of 28 ticks per revolution. We can convert this to RPM
-     * by dividing the value by 28, to get to revolutions per second, before multiplying by 60
-     * to get revolutions per minute.
-     * We pass the target velocity variable to our motor to set the goal. We use the min velocity
-     * in the launch() function to only run the windmill servo when the motor is spinning fast
-     * enough to make a successful throw.
-     */
-    public final int LAUNCHER_TARGET_VELOCITY = 1250;
-    public final int LAUNCHER_MIN_VELOCITY = 1200;
+    // ---------------- Vision ----------------
+    private BioBuzzVision vision = null;
 
-    /*
-     * These two variables store the power we need to apply to the motors. In other cases, we may
-     * choose to declare these variables inside the arcadeDrive() function, instead we declare them
-     * here so that we can access them in our main loop for telemetry.
-     */
-    double leftPower;
-    double rightPower;
+    // ---------------- Launcher state ----------------
+    private int launcherTargetVelocity = BioBuzzConfig.LAUNCHER_DEFAULT_VELOCITY;
+    private int launcherMinVelocity;
+    private boolean autoSpeedEnabled = true;
+    private int speedTrim = 0;                                                  // used in AUTO mode
+    private int manualVelocity = BioBuzzConfig.LAUNCHER_DEFAULT_VELOCITY;       // used in MANUAL mode
+    private boolean launcherReady = false;
+    private boolean feeding = false;
+    private final ElapsedTime readyTimer = new ElapsedTime();
+    private boolean readyTimerRunning = false;
+    private boolean wasReady = false;
 
-    // Create a variable to set to the intake.
-    double intakePower;
+    // ---------------- Edge detection ----------------
+    private boolean prevDpadUp = false, prevDpadDown = false;
+    private boolean prevA2 = false, prevX2 = false, prevY2 = false;
 
-    // Auto-intake toggle state and edge detection
+    // ---------------- Intake / drive state ----------------
     private boolean autoIntakeEnabled = false;
-    private boolean previousAState = false;
+    private double intakePower;
+    private double leftPower;
+    private double rightPower;
+    private boolean aimWasAligned = false;
 
-    /*
-     * Code to run ONCE when the driver hits INIT
-     */
     @Override
     public void init() {
+        leftDrive = hardwareMap.get(DcMotor.class, BioBuzzConfig.LEFT_DRIVE_NAME);
+        rightDrive = hardwareMap.get(DcMotor.class, BioBuzzConfig.RIGHT_DRIVE_NAME);
+        intake = hardwareMap.get(DcMotor.class, BioBuzzConfig.INTAKE_NAME);
+        launcher = hardwareMap.get(DcMotorEx.class, BioBuzzConfig.LAUNCHER_NAME);
+        windmillServo = hardwareMap.get(CRServo.class, BioBuzzConfig.WINDMILL_NAME);
+        leftIntakeServo = hardwareMap.get(CRServo.class, BioBuzzConfig.LEFT_INTAKE_SERVO_NAME);
+        rightIntakeServo = hardwareMap.get(CRServo.class, BioBuzzConfig.RIGHT_INTAKE_SERVO_NAME);
 
-        /*
-         * Initialize the hardware variables. Note that the strings used here as parameters
-         * to 'get' must correspond to the names assigned during the robot configuration
-         * step.
-         */
-        leftDrive = hardwareMap.get(DcMotor.class, "leftDrive");
-        rightDrive = hardwareMap.get(DcMotor.class, "rightDrive");
-        intake = hardwareMap.get(DcMotor.class, "intake");
-        launcher = hardwareMap.get(DcMotorEx.class, "launcher");
-        windmillServo = hardwareMap.get(CRServo.class, "windmill");
-        leftIntakeServo = hardwareMap.get(CRServo.class, "leftIntakeServo");
-        rightIntakeServo = hardwareMap.get(CRServo.class, "rightIntakeServo");
-
-        /*
-         * To drive forward, most robots need the motor on one side to be reversed,
-         * because the axles point in opposite directions. Pushing the left stick forward
-         * MUST make robot go forward. So adjust these two lines based on your first test drive.
-         * Note: The settings here assume direct drive on left and right wheels. Gear
-         * Reduction or 90 Deg drives may require direction flips
-         */
         leftDrive.setDirection(DcMotor.Direction.FORWARD);
         rightDrive.setDirection(DcMotor.Direction.REVERSE);
         intake.setDirection(DcMotor.Direction.FORWARD);
 
-        /*
-         * Setting zeroPowerBehavior to BRAKE enables a "brake mode". This causes the motor to
-         * slow down much faster when it is coasting. This creates a much more controllable
-         * drivetrain. As the robot stops much quicker.
-         */
         leftDrive.setZeroPowerBehavior(BRAKE);
         rightDrive.setZeroPowerBehavior(BRAKE);
         intake.setZeroPowerBehavior(BRAKE);
 
-        /*
-         * Here we set our launcher to the RUN_USING_ENCODER runmode.
-         * If you notice that you have no control over the velocity of the motor, it just jumps
-         * right to a number much higher than your set point, make sure that your encoders are plugged
-         * into the port right beside the motor itself. And that the motors polarity is consistent
-         * through any wiring.
-         */
         launcher.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        launcher.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
+                new PIDFCoefficients(BioBuzzConfig.LAUNCHER_P, BioBuzzConfig.LAUNCHER_I,
+                        BioBuzzConfig.LAUNCHER_D, BioBuzzConfig.LAUNCHER_F));
 
-        launcher.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, new PIDFCoefficients(40, 0, 0, 12.5));
-
-        /*
-         * set Feeders to an initial value to initialize the servo controller
-         */
         leftIntakeServo.setPower(0);
         rightIntakeServo.setPower(0);
         windmillServo.setPower(0);
-
-        /*
-         * Much like our drivetrain motors, we set the right intake servo to reverse so that both
-         * servos work to pull elements into the intake.
-         */
         rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
         windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
 
-        /*
-         * Tell the driver that initialization is complete.
-         */
+        vision = new BioBuzzVision(hardwareMap, getAlliance());
+        if (!vision.isOk()) {
+            // Robot still drives and shoots (manual speed) if the camera is unplugged/misnamed.
+            autoSpeedEnabled = false;
+            telemetry.addData("CAMERA", "FAILED: " + vision.getError());
+        }
+
+        launcherMinVelocity = launcherTargetVelocity - readyMargin(launcherTargetVelocity);
         telemetry.addData("Status", "Initialized");
     }
 
-    /*
-     * Code to run REPEATEDLY after the driver hits INIT, but before they hit START
-     */
     @Override
     public void init_loop() {
+        vision.update();
+
+        telemetry.addData("ALLIANCE", "%s  (hive tags %d-%d)", getAlliance().label,
+                getAlliance().firstTagId, getAlliance().lastTagId);
+        telemetry.addData("Camera", vision.isOk() ? "OK" : "NOT AVAILABLE");
+        telemetry.addData("Hive tags visible", vision.tagFresh()
+                ? String.format("YES (%d)  %.0f in, bearing %.1f deg", vision.getTagsSeen(), vision.getRangeIn(), vision.getBearingDeg())
+                : "no");
+        telemetry.update();
     }
 
-    /*
-     * Code to run ONCE when the driver hits START
-     */
     @Override
     public void start() {
+        readyTimer.reset();
     }
-
 
     @Override
     public void loop() {
-        /*
-         * Here we call a function called arcadeDrive. The arcadeDrive function takes the input from
-         * the joysticks, and applies power to the left and right drive motor to move the robot
-         * as requested by the driver.
-         * Hold Left Bumper for precision (40% speed) mode for fine adjustments.
-         */
-        double driveScale = gamepad1.left_bumper ? 0.4 : 1.0;
-        arcadeDrive(-gamepad1.left_stick_y * driveScale, gamepad1.right_stick_x * driveScale);
+        vision.update();
 
-        /*
-         * Toggle continuous intake mode with button 'A'.
-         */
-        if (gamepad1.a && !previousAState) {
-            autoIntakeEnabled = !autoIntakeEnabled;
+        // ======================= DRIVER 1: DRIVE =======================
+        double driveScale = gamepad1.left_bumper ? BioBuzzConfig.SLOW_MODE_SCALE : 1.0;
+        double forward = shape(-gamepad1.left_stick_y) * driveScale;
+        double rotate = shape(gamepad1.right_stick_x) * driveScale;
+
+        boolean aiming = gamepad1.right_bumper;
+        boolean aligned = false;
+        if (aiming && vision.tagFresh()) {
+            double error = vision.getBearingDeg() - BioBuzzConfig.BEARING_OFFSET_DEG;
+            if (Math.abs(error) <= BioBuzzConfig.AIM_DEADBAND_DEG) {
+                aligned = true;
+                rotate = 0;
+            } else {
+                double p = Range.clip(Math.abs(error) * BioBuzzConfig.AIM_KP,
+                        BioBuzzConfig.AIM_MIN_POWER, BioBuzzConfig.AIM_MAX_POWER);
+                rotate = BioBuzzConfig.TURN_SIGN * Math.signum(error) * p;
+            }
         }
-        previousAState = gamepad1.a;
+        arcadeDrive(forward, rotate);
 
-        /*
-         * Set the intake power:
-         * 1. Direct trigger input (Right Trigger = Intake, Left Trigger = Reverse) takes priority.
-         * 2. If no trigger is pressed and continuous auto-intake is toggled ON, intake runs at full power.
-         * 3. Otherwise intake is off (0 power).
-         */
-        if (Math.abs(gamepad1.right_trigger) > 0.1 || Math.abs(gamepad1.left_trigger) > 0.1) {
-            intakePower = gamepad1.right_trigger - gamepad1.left_trigger;
+        // Buzz driver 1 the moment we lock on
+        if (aligned && !aimWasAligned) gamepad1.rumble(250);
+        aimWasAligned = aligned;
+
+        // ======================= DRIVER 2: INTERNALS =======================
+        handleSpeedControls();
+        updateLauncherTarget();
+
+        if (gamepad2.a && !prevA2) autoIntakeEnabled = !autoIntakeEnabled;
+        prevA2 = gamepad2.a;
+
+        if (Math.abs(gamepad2.right_trigger) > 0.1 || Math.abs(gamepad2.left_trigger) > 0.1) {
+            intakePower = gamepad2.right_trigger - gamepad2.left_trigger;
         } else if (autoIntakeEnabled) {
             intakePower = 1.0;
         } else {
             intakePower = 0.0;
         }
 
-        /*
-         * The launch() function handles setting motor velocity, and running the windmill servo
-         * to feed the elements into the launcher wheel.
-         */
-        launch();
+        launch(); // may boost intakePower while feeding
 
-        /*
-         * Drive all intake hardware (intake motor, left intake servo, right intake servo).
-         */
         intake.setPower(intakePower);
         leftIntakeServo.setPower(intakePower);
         rightIntakeServo.setPower(intakePower);
 
-        /*
-         * Show telemetry on the Driver Station.
-         */
-        telemetry.addData("Drive Mode", gamepad1.left_bumper ? "SLOW (40%)" : "FULL (100%)");
-        telemetry.addData("Motors", "left (%.2f), right (%.2f)", leftPower, rightPower);
-        telemetry.addData("Auto-Intake [A]", autoIntakeEnabled ? "ON" : "OFF");
-        telemetry.addData("Intake Power", "%.2f", intakePower);
-        telemetry.addData("Launcher Status", gamepad1.right_bumper ? (launcher.getVelocity() > LAUNCHER_MIN_VELOCITY ? "READY TO LAUNCH" : "SPINNING UP") : "IDLE");
-        telemetry.addData("Launcher Velocity", "%.0f / %d ticks/sec", launcher.getVelocity(), LAUNCHER_TARGET_VELOCITY);
+        // Buzz driver 2 when ready to fire
+        if (launcherReady && !wasReady) gamepad2.rumble(200);
+        wasReady = launcherReady;
+
+        // ======================= TELEMETRY =======================
+        telemetry.addData("ALLIANCE", getAlliance().label);
+        telemetry.addData("Drive", "%s%s", gamepad1.left_bumper ? "SLOW " : "FULL ",
+                aiming ? (aligned ? "| AIM: LOCKED" : (vision.tagFresh() ? "| AIM: turning" : "| AIM: NO TAG")) : "");
+        telemetry.addData("Hive tags", vision.tagFresh()
+                ? String.format("%d seen, %.0f in, %.1f deg", vision.getTagsSeen(), vision.getRangeIn(), vision.getBearingDeg())
+                : (vision.everHadRange() ? String.format("lost (last %.0f in)", vision.getRangeIn()) : "not seen"));
+        telemetry.addData("Speed mode", autoSpeedEnabled ? String.format("AUTO (trim %+d)", speedTrim) : "MANUAL");
+        telemetry.addData("Launcher", "%.0f / %d ticks/s (%.0f RPM)", launcher.getVelocity(),
+                launcherTargetVelocity, launcherTargetVelocity / 28.0 * 60.0);
+        telemetry.addData("Launcher Status", gamepad2.right_bumper ? (feeding ? "FEEDING" : (launcherReady ? "READY" : "SPINNING UP")) : "IDLE");
+        telemetry.addData("Intake", "%s  power %.2f", autoIntakeEnabled ? "AUTO-ON" : "manual", intakePower);
         telemetry.update();
     }
 
-    /*
-     * Code to run ONCE after the driver hits STOP
-     */
     @Override
     public void stop() {
+        if (vision != null) vision.close();
     }
 
-    void arcadeDrive(double forward, double rotate) {
+    // ============================== DRIVE ==============================
+
+    /** Gentle stick curve: fine control near center, full power at the edge. */
+    private double shape(double x) {
+        double b = BioBuzzConfig.STICK_LINEAR_BLEND;
+        return b * x + (1.0 - b) * x * x * x;
+    }
+
+    private void arcadeDrive(double forward, double rotate) {
         leftPower = forward + rotate;
         rightPower = forward - rotate;
 
-        /*
-         * Normalize drive powers so neither side exceeds +/- 1.0
-         */
         double max = Math.max(Math.abs(leftPower), Math.abs(rightPower));
         if (max > 1.0) {
             leftPower /= max;
             rightPower /= max;
         }
 
-        /*
-         * Send calculated power to motors
-         */
         leftDrive.setPower(leftPower);
         rightDrive.setPower(rightPower);
     }
 
-    void launch() {
-        /*
-         * Calling gamepad1.right_bumper returns a boolean which will be true if the bumper is
-         * held down, and false if it is not.
-         * Holding Right Bumper spins up the high-speed launcher motor.
-         */
-        if (gamepad1.right_bumper) {
-            launcher.setVelocity(LAUNCHER_TARGET_VELOCITY);
-        } else {
-            launcher.setVelocity(0);
-        }
+    // ============================== LAUNCHER ==============================
 
-        /*
-         * If launcher is at target speed, run the windmill servo and boost intake to feed elements.
-         */
-        if (gamepad1.right_bumper && launcher.getVelocity() > LAUNCHER_MIN_VELOCITY) {
+    private static int readyMargin(int target) {
+        return Math.max(BioBuzzConfig.LAUNCHER_MIN_READY_MARGIN,
+                (int) (target * BioBuzzConfig.LAUNCHER_READY_MARGIN_FRACTION));
+    }
+
+    private void handleSpeedControls() {
+        // X: toggle AUTO / MANUAL speed (AUTO only possible with a working camera)
+        if (gamepad2.x && !prevX2 && vision.isOk()) autoSpeedEnabled = !autoSpeedEnabled;
+        prevX2 = gamepad2.x;
+
+        // Y: reset
+        if (gamepad2.y && !prevY2) {
+            speedTrim = 0;
+            manualVelocity = BioBuzzConfig.LAUNCHER_DEFAULT_VELOCITY;
+        }
+        prevY2 = gamepad2.y;
+
+        int delta = 0;
+        if (gamepad2.dpad_up && !prevDpadUp) delta += BioBuzzConfig.LAUNCHER_VELOCITY_STEP;
+        if (gamepad2.dpad_down && !prevDpadDown) delta -= BioBuzzConfig.LAUNCHER_VELOCITY_STEP;
+        prevDpadUp = gamepad2.dpad_up;
+        prevDpadDown = gamepad2.dpad_down;
+
+        if (delta != 0) {
+            if (autoSpeedEnabled) speedTrim += delta;
+            else manualVelocity += delta;
+        }
+        manualVelocity = Range.clip(manualVelocity, BioBuzzConfig.LAUNCHER_MIN_ALLOWED, BioBuzzConfig.LAUNCHER_MAX_ALLOWED);
+        speedTrim = Range.clip(speedTrim, -400, 400);
+    }
+
+    private void updateLauncherTarget() {
+        // Freeze the target while feeding so a shaky distance reading can't change speed mid-shot.
+        if (!feeding) {
+            int target;
+            if (autoSpeedEnabled && vision.hasRange()) {
+                target = (int) Math.round(BioBuzzConfig.velocityForDistance(vision.getRangeIn())) + speedTrim;
+            } else if (autoSpeedEnabled) {
+                target = BioBuzzConfig.LAUNCHER_DEFAULT_VELOCITY + speedTrim; // no distance yet
+            } else {
+                target = manualVelocity;
+            }
+            launcherTargetVelocity = Range.clip(target, BioBuzzConfig.LAUNCHER_MIN_ALLOWED, BioBuzzConfig.LAUNCHER_MAX_ALLOWED);
+        }
+        launcherMinVelocity = launcherTargetVelocity - readyMargin(launcherTargetVelocity);
+    }
+
+    private void launch() {
+        boolean spin = gamepad2.right_bumper;
+        launcher.setVelocity(spin ? launcherTargetVelocity : 0);
+
+        boolean atSpeed = spin && launcher.getVelocity() > launcherMinVelocity;
+        if (atSpeed) {
+            if (!readyTimerRunning) {
+                readyTimer.reset();
+                readyTimerRunning = true;
+            }
+        } else {
+            readyTimerRunning = false;
+        }
+        launcherReady = atSpeed && readyTimer.seconds() >= BioBuzzConfig.READY_STABLE_SEC;
+
+        boolean force = spin && gamepad2.left_bumper;
+        feeding = launcherReady || force;
+
+        if (feeding) {
             windmillServo.setPower(1);
-            intakePower = Math.max(intakePower, 0.8);
+            intakePower = Math.max(intakePower, BioBuzzConfig.INTAKE_FEED_POWER);
         } else {
             windmillServo.setPower(0);
         }
     }
-
 }
