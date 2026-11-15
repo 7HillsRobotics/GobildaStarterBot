@@ -66,6 +66,9 @@ public final class BioBuzzConfig {
     public static final int CAMERA_GAIN = 250;
     /** Degrees. Add if the launcher points slightly left/right of the camera. Positive = aim point is to the left. */
     public static final double BEARING_OFFSET_DEG = 0.0;
+    /** true = the camera is mounted upside down (rotated 180 degrees). The code then un-mirrors left/right
+     *  for aiming and flips the Driver Station preview upright. Set false if you remount it right side up. */
+    public static final boolean CAMERA_UPSIDE_DOWN = true;
 
     // ==================================================================================
     //  AUTO-AIM (used in teleop while driver 1 holds right bumper, and in autonomous)  [TUNE]
