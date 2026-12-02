@@ -276,7 +276,7 @@ public class BioBuzzStarterbotTeleop extends OpMode {
          * If launcher is at target speed, run the windmill servo and boost intake to feed elements.
          */
         if (gamepad1.right_bumper && launcher.getVelocity() > LAUNCHER_MIN_VELOCITY) {
-            windmillServo.setPower(1);
+            windmillServo.setPower(0.5);
             intakePower = Math.max(intakePower, 0.8);
         } else {
             windmillServo.setPower(0);
