@@ -51,8 +51,8 @@ import com.qualcomm.robotcore.util.Range;
  *   A .................... toggle continuous intake
  *   Right bumper (hold) .. spin up launcher; windmill auto-feeds as soon as launcher is ready
  *   Left bumper (hold) ... (with right bumper) FORCE feed even if launcher is not "ready"
- *   X .................... toggle AUTO speed (from camera distance) / MANUAL speed
- *   D-pad Up / Down ...... AUTO mode: trim speed +/- one step; MANUAL mode: raise/lower speed
+ *   X .................... toggle AUTO speed preset / MANUAL speed
+ *   D-pad Up / Down ...... AUTO mode: trim preset +/- one step; MANUAL mode: raise/lower speed
  *   Y .................... reset trim / manual speed to default
  *   Controller rumbles when launcher is ready to fire.
  */
@@ -69,6 +69,8 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
     private CRServo leftIntakeServo = null;
     private CRServo rightIntakeServo = null;
     private CRServo windmillServo = null;
+    private BioBuzzOdometry odometry;
+    private BioBuzzCameraTilt cameraTilt;
 
     // ---------------- Vision ----------------
     private BioBuzzVision vision = null;
@@ -98,13 +100,15 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
 
     @Override
     public void init() {
-        leftDrive = hardwareMap.get(DcMotor.class, BioBuzzConfig.LEFT_DRIVE_NAME);
-        rightDrive = hardwareMap.get(DcMotor.class, BioBuzzConfig.RIGHT_DRIVE_NAME);
+        leftDrive = BioBuzzHardware.get(hardwareMap, DcMotor.class, BioBuzzConfig.LEFT_DRIVE_NAME, "leftDrive");
+        rightDrive = BioBuzzHardware.get(hardwareMap, DcMotor.class, BioBuzzConfig.RIGHT_DRIVE_NAME, "rightDrive");
         intake = hardwareMap.get(DcMotor.class, BioBuzzConfig.INTAKE_NAME);
         launcher = hardwareMap.get(DcMotorEx.class, BioBuzzConfig.LAUNCHER_NAME);
         windmillServo = hardwareMap.get(CRServo.class, BioBuzzConfig.WINDMILL_NAME);
-        leftIntakeServo = hardwareMap.get(CRServo.class, BioBuzzConfig.LEFT_INTAKE_SERVO_NAME);
-        rightIntakeServo = hardwareMap.get(CRServo.class, BioBuzzConfig.RIGHT_INTAKE_SERVO_NAME);
+        leftIntakeServo = BioBuzzHardware.get(hardwareMap, CRServo.class,
+                BioBuzzConfig.LEFT_INTAKE_SERVO_NAME, "leftIntakeServo");
+        rightIntakeServo = BioBuzzHardware.get(hardwareMap, CRServo.class,
+                BioBuzzConfig.RIGHT_INTAKE_SERVO_NAME, "rightIntakeServo");
 
         leftDrive.setDirection(DcMotor.Direction.FORWARD);
         rightDrive.setDirection(DcMotor.Direction.REVERSE);
@@ -113,6 +117,7 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
         leftDrive.setZeroPowerBehavior(BRAKE);
         rightDrive.setZeroPowerBehavior(BRAKE);
         intake.setZeroPowerBehavior(BRAKE);
+        odometry = new BioBuzzOdometry(leftDrive, rightDrive);
 
         launcher.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         launcher.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
@@ -126,6 +131,7 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
         windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
 
         vision = new BioBuzzVision(hardwareMap, getAlliance());
+        cameraTilt = new BioBuzzCameraTilt(hardwareMap, vision, odometry);
         if (!vision.isOk()) {
             // Robot still drives and shoots (manual speed) if the camera is unplugged/misnamed.
             autoSpeedEnabled = false;
@@ -139,6 +145,8 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
     @Override
     public void init_loop() {
         vision.update();
+        odometry.update();
+        cameraTilt.update();
 
         telemetry.addData("ALLIANCE", "%s  (hive tags %d-%d)", getAlliance().label,
                 getAlliance().firstTagId, getAlliance().lastTagId);
@@ -157,6 +165,8 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
     @Override
     public void loop() {
         vision.update();
+        odometry.update();
+        cameraTilt.update();
 
         // ======================= DRIVER 1: DRIVE =======================
         double driveScale = gamepad1.left_bumper ? BioBuzzConfig.SLOW_MODE_SCALE : 1.0;
@@ -214,9 +224,16 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
         telemetry.addData("Hive tags", vision.tagFresh()
                 ? String.format("%d seen, %.0f in, %.1f deg", vision.getTagsSeen(), vision.getRangeIn(), vision.getBearingDeg())
                 : (vision.everHadRange() ? String.format("lost (last %.0f in)", vision.getRangeIn()) : "not seen"));
-        telemetry.addData("Speed mode", autoSpeedEnabled ? String.format("AUTO (trim %+d)", speedTrim) : "MANUAL");
+        telemetry.addData("Speed mode", autoSpeedEnabled
+                ? String.format("AUTO StarterBot preset (trim %+d)", speedTrim)
+                : "MANUAL");
         telemetry.addData("Launcher", "%.0f / %d ticks/s (%.0f RPM)", launcher.getVelocity(),
-                launcherTargetVelocity, launcherTargetVelocity / 28.0 * 60.0);
+                launcherTargetVelocity, launcherTargetVelocity
+                        / BioBuzzConfig.LAUNCHER_TICKS_PER_WHEEL_REV * 60.0);
+        telemetry.addData("Camera tilt", !cameraTilt.isAvailable() ? "not configured"
+                : String.format("%.3f  Hive position %s  elevation %.1f deg",
+                cameraTilt.getPosition(), cameraTilt.hasTargetPosition() ? "tracked" : "not yet acquired",
+                vision.getElevationDeg()));
         telemetry.addData("Launcher Status", gamepad2.right_bumper ? (feeding ? "FEEDING" : (launcherReady ? "READY" : "SPINNING UP")) : "IDLE");
         telemetry.addData("Intake", "%s  power %.2f", autoIntakeEnabled ? "AUTO-ON" : "manual", intakePower);
         telemetry.update();
@@ -224,8 +241,16 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
 
     @Override
     public void stop() {
+        if (leftDrive != null) leftDrive.setPower(0);
+        if (rightDrive != null) rightDrive.setPower(0);
+        if (intake != null) intake.setPower(0);
+        if (launcher != null) launcher.setVelocity(0);
+        if (leftIntakeServo != null) leftIntakeServo.setPower(0);
+        if (rightIntakeServo != null) rightIntakeServo.setPower(0);
+        if (windmillServo != null) windmillServo.setPower(0);
         if (vision != null) vision.close();
     }
+
 
     // ============================== DRIVE ==============================
 
@@ -285,14 +310,9 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
     private void updateLauncherTarget() {
         // Freeze the target while feeding so a shaky distance reading can't change speed mid-shot.
         if (!feeding) {
-            int target;
-            if (autoSpeedEnabled && vision.hasRange()) {
-                target = (int) Math.round(BioBuzzConfig.velocityForDistance(vision.getRangeIn())) + speedTrim;
-            } else if (autoSpeedEnabled) {
-                target = BioBuzzConfig.LAUNCHER_DEFAULT_VELOCITY + speedTrim; // no distance yet
-            } else {
-                target = manualVelocity;
-            }
+            int target = autoSpeedEnabled
+                    ? BioBuzzConfig.LAUNCHER_DEFAULT_VELOCITY + speedTrim
+                    : manualVelocity;
             launcherTargetVelocity = Range.clip(target, BioBuzzConfig.LAUNCHER_MIN_ALLOWED, BioBuzzConfig.LAUNCHER_MAX_ALLOWED);
         }
         launcherMinVelocity = launcherTargetVelocity - readyMargin(launcherTargetVelocity);

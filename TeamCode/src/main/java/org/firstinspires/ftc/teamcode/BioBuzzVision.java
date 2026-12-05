@@ -49,6 +49,8 @@ public class BioBuzzVision {
     private boolean rangeValid = false;
 
     private double bearingDeg = 0;
+    private double elevationDeg = 0;
+    private boolean elevationValid = false;
     private double rangeIn = 0;
 
     private int tagsSeen = 0;
@@ -137,11 +139,21 @@ public class BioBuzzVision {
         return bearingDeg;
     }
 
+    /** Positive means the target is above the camera's current optical center. */
+    public double getElevationDeg() {
+        return elevationDeg;
+    }
+
     /**
      * Filtered camera-to-HIVE distance in inches.
      */
     public double getRangeIn() {
         return rangeIn;
+    }
+
+    /** FTC range is direct 3-D camera-to-tag distance; convert the full world ray to field-horizontal range. */
+    public double getHorizontalRangeIn(double cameraPitchDeg) {
+        return Math.max(0.0, rangeIn * Math.cos(Math.toRadians(cameraPitchDeg + elevationDeg)));
     }
 
     public int getTagsSeen() {
@@ -189,6 +201,7 @@ public class BioBuzzVision {
                 processor.getDetections();
 
         double bearingSum = 0;
+        double elevationSum = 0;
         double rangeSum = 0;
 
         int n = 0;
@@ -215,20 +228,26 @@ public class BioBuzzVision {
                 AprilTagClusterDetection cluster =
                         (AprilTagClusterDetection) detection;
 
-                String clusterName =
-                        cluster.metadata.name.toUpperCase(Locale.US);
+                if (cluster.metadata == null || cluster.metadata.name == null) continue;
+                String clusterName = cluster.metadata.name.toUpperCase(Locale.US);
 
                 // Only target our alliance's HIVE.
                 if (!clusterName.startsWith(alliancePrefix)) {
                     continue;
                 }
 
-                // Only target cells that are right-side up.
-                if (Math.abs(detection.ftcPose.roll) >= 90) {
+                // Cluster roll is reported in the raw camera frame. Add back the camera's 180-degree
+                // physical mounting rotation before deciding whether the scored cell is upright.
+                double roll = detection.ftcPose.roll
+                        + (BioBuzzConfig.CAMERA_UPSIDE_DOWN ? 180.0 : 0.0);
+                while (roll > 180) roll -= 360;
+                while (roll < -180) roll += 360;
+                if (Math.abs(roll) >= 90) {
                     continue;
                 }
 
                 bearingSum += detection.ftcPose.bearing;
+                elevationSum += detection.ftcPose.elevation;
                 rangeSum += detection.ftcPose.range;
 
                 n++;
@@ -246,6 +265,7 @@ public class BioBuzzVision {
                 if (alliance.ownsTag(single.id)) {
 
                     bearingSum += detection.ftcPose.bearing;
+                    elevationSum += detection.ftcPose.elevation;
                     rangeSum += detection.ftcPose.range;
 
                     n++;
@@ -264,6 +284,13 @@ public class BioBuzzVision {
                     BioBuzzConfig.CAMERA_UPSIDE_DOWN
                             ? -avgBearing
                             : avgBearing;
+
+            double avgElevation = elevationSum / n;
+            avgElevation = BioBuzzConfig.CAMERA_UPSIDE_DOWN ? -avgElevation : avgElevation;
+            elevationDeg = elevationValid
+                    ? elevationDeg + 0.25 * (avgElevation - elevationDeg)
+                    : avgElevation;
+            elevationValid = true;
 
             double r = rangeSum / n;
 

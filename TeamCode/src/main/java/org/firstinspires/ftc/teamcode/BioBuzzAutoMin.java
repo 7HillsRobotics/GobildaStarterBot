@@ -28,7 +28,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
  * SAFETY: if the drive encoders don't move in the first 0.4 s, it stops instead of driving blind.
  *         Everything is off by 29.5 s.
  */
-@Autonomous(name = "BioBuzzAutoMin", group = "StarterBot")
+@Autonomous(name = "BioBuzz Auto MIN (Leave only)", group = "StarterBot")
 public class BioBuzzAutoMin extends LinearOpMode {
 
     // ---- The only numbers that matter ----
@@ -39,10 +39,9 @@ public class BioBuzzAutoMin extends LinearOpMode {
     private static final double BACK_INCHES = 0.0;
     private static final double DRIVE_POWER = 0.4;
 
-    // ---- Drive geometry (same assumptions as before: 5203 19.2:1 motor, direct drive, 96 mm wheel) [VERIFY] ----
-    private static final double MOTOR_TICKS_PER_REV = 537.7;
-    private static final double WHEEL_DIAMETER_IN = 96.0 / 25.4;
-    private static final double TICKS_PER_INCH = MOTOR_TICKS_PER_REV / (Math.PI * WHEEL_DIAMETER_IN);
+    // ---- Drive geometry: tune to the actual Starterbot drivetrain in BioBuzzConfig. ----
+    private static final double TICKS_PER_INCH = BioBuzzConfig.DRIVE_ENCODER_TICKS_PER_WHEEL_REV
+            / (Math.PI * BioBuzzConfig.DRIVE_WHEEL_DIAMETER_IN);
 
     private static final double STRAIGHT_KP = 0.002;   // keeps it driving straight using left/right encoders
     private static final double STOP_AT_SEC = 29.5;
@@ -55,8 +54,8 @@ public class BioBuzzAutoMin extends LinearOpMode {
 
     @Override
     public void runOpMode() {
-        leftDrive = hardwareMap.get(DcMotor.class, BioBuzzConfig.LEFT_DRIVE_NAME);
-        rightDrive = hardwareMap.get(DcMotor.class, BioBuzzConfig.RIGHT_DRIVE_NAME);
+        leftDrive = BioBuzzHardware.get(hardwareMap, DcMotor.class, BioBuzzConfig.LEFT_DRIVE_NAME, "leftDrive");
+        rightDrive = BioBuzzHardware.get(hardwareMap, DcMotor.class, BioBuzzConfig.RIGHT_DRIVE_NAME, "rightDrive");
         leftDrive.setDirection(DcMotor.Direction.FORWARD);
         rightDrive.setDirection(DcMotor.Direction.REVERSE);   // same as teleop
         leftDrive.setZeroPowerBehavior(BRAKE);
@@ -78,17 +77,18 @@ public class BioBuzzAutoMin extends LinearOpMode {
         if (isStopRequested()) return;
 
         clock.reset();
+        boolean success;
         try {
             double dir = driveForwardToLeave ? 1.0 : -1.0;
-            boolean ok = driveStraight(dir * OUT_INCHES, "OUT");
-            if (ok && BACK_INCHES > 0 && opModeIsActive()) {
+            success = driveStraight(dir * OUT_INCHES, "OUT");
+            if (success && BACK_INCHES > 0 && opModeIsActive()) {
                 sleep(300);
-                driveStraight(-dir * Math.min(BACK_INCHES, OUT_INCHES - 6.0), "BACK");
+                success = driveStraight(-dir * Math.min(BACK_INCHES, OUT_INCHES - 6.0), "BACK");
             }
         } finally {
             stopDrive();
         }
-        telemetry.addData("Status", "DONE");
+        telemetry.addData("Status", success ? "LEAVE ROUTE COMPLETE" : "ABORTED - STOPPED SAFELY");
         telemetry.update();
     }
 
@@ -140,7 +140,9 @@ public class BioBuzzAutoMin extends LinearOpMode {
             telemetry.update();
         }
         stopDrive();
-        return true;
+        double finalTravel = (Math.abs(leftDrive.getCurrentPosition())
+                + Math.abs(rightDrive.getCurrentPosition())) / 2.0;
+        return finalTravel >= targetTicks - 5.0;
     }
 
     private void stopDrive() {

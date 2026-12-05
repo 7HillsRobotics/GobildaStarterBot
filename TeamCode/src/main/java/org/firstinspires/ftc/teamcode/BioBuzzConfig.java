@@ -28,7 +28,6 @@ public final class BioBuzzConfig {
         public final String label;
         public final int firstTagId;
         public final int lastTagId;
-
         Alliance(String label, int firstTagId, int lastTagId) {
             this.label = label;
             this.firstTagId = firstTagId;
@@ -46,14 +45,19 @@ public final class BioBuzzConfig {
     // ==================================================================================
     //  HARDWARE NAMES   (must match the Robot Configuration on the Control Hub)  [VERIFY]
     // ==================================================================================
-    public static final String LEFT_DRIVE_NAME = "leftDrive";
-    public static final String RIGHT_DRIVE_NAME = "rightDrive";
+    public static final String LEFT_DRIVE_NAME = "left_drive";
+    public static final String RIGHT_DRIVE_NAME = "right_drive";
     public static final String INTAKE_NAME = "intake";
     public static final String LAUNCHER_NAME = "launcher";
     public static final String WINDMILL_NAME = "windmill";
-    public static final String LEFT_INTAKE_SERVO_NAME = "leftIntakeServo";
-    public static final String RIGHT_INTAKE_SERVO_NAME = "rightIntakeServo";
+    public static final String LEFT_INTAKE_SERVO_NAME = "left_intake_servo";
+    public static final String RIGHT_INTAKE_SERVO_NAME = "right_intake_servo";
     public static final String CAMERA_NAME = "Webcam 1";
+    /** Optional positional servo for vertical camera tilt; must match the Control Hub config. */
+    public static final String CAMERA_TILT_SERVO_NAME = "cameraServo";
+
+    /** Manual Fig. 9-10: upward CELL opening is 53.5-65.6 in above the tiles. */
+    public static final double TARGET_HEIGHT_IN = (53.5 + 65.6) / 2.0;
 
     // ==================================================================================
     //  CAMERA   [TUNE]
@@ -69,6 +73,34 @@ public final class BioBuzzConfig {
     /** true = the camera is mounted upside down (rotated 180 degrees). The code then un-mirrors left/right
      *  for aiming and flips the Driver Station preview upright. Set false if you remount it right side up. */
     public static final boolean CAMERA_UPSIDE_DOWN = true;
+    /** Camera lens height above the field tiles. This is separate from the ball exit height. */
+    public static final double CAMERA_HEIGHT_IN = 17.0; // [MEASURED BY TEAM]
+    /**
+     * The Hive tag is on the cell's 12 in deep bottom face. Its estimated height is the opening
+     * midpoint minus cell depth. At 60 in from the tag and a 17 in lens height, this maps to ~27 deg.
+     */
+    public static final double CAMERA_AIM_TARGET_HEIGHT_IN = TARGET_HEIGHT_IN - 12.0;
+    public static final double CAMERA_TILT_REFERENCE_RANGE_IN = 60.0;
+    /** Standard positional-servo estimate; update if the linkage gives a different angle range. */
+    public static final double CAMERA_TILT_SERVO_DEG_PER_POSITION = 180.0;
+    /** Camera pitch when the servo is centered; assumes the mount is level at position 0.50. */
+    public static final double CAMERA_TILT_NEUTRAL_PITCH_DEG = 0.0;
+    public static final double CAMERA_TILT_HOME = 0.50
+            + Math.toDegrees(Math.atan2(CAMERA_AIM_TARGET_HEIGHT_IN - CAMERA_HEIGHT_IN,
+            CAMERA_TILT_REFERENCE_RANGE_IN)) / CAMERA_TILT_SERVO_DEG_PER_POSITION;
+    public static final double CAMERA_TILT_KP = 0.004; // servo position change per degree
+    public static final double CAMERA_TILT_SIGN = 1.0; // reverse if it moves away from target
+    public static final double CAMERA_TILT_MIN = 0.30;
+    public static final double CAMERA_TILT_MAX = 0.95;
+    public static final double CAMERA_TILT_DEADBAND_DEG = 1.5;
+
+    // goBILDA 2026-27 StarterBot base: 5203 19.2:1 drive motors, 96 mm wheels, 402 mm track width.
+    // These are from the official example code; chain tension, wear, and wheel scrub still add error.
+    public static final double DRIVE_ENCODER_TICKS_PER_WHEEL_REV = 537.7; // [VERIFY gearbox]
+    public static final double DRIVE_WHEEL_DIAMETER_IN = 96.0 / 25.4; // [VERIFY wheel]
+    public static final double DRIVE_TRACK_WIDTH_IN = 402.0 / 25.4;
+    /** Park after shooting: clear the wall, turn toward the alliance loading zone, travel alongside it. */
+    public static final double AUTO_PARK_START_SEC = 20.5;
 
     // ==================================================================================
     //  AUTO-AIM (used in teleop while driver 1 holds right bumper, and in autonomous)  [TUNE]
@@ -87,26 +119,9 @@ public final class BioBuzzConfig {
     // ==================================================================================
     //  LAUNCHER   [TUNE]
     // ==================================================================================
-    // Launcher speed is CALCULATED from projectile physics (see velocityForDistance below), not
-    // looked up from a table. The ONLY numbers it needs are these five. MEASURE THEM on your robot/field:
-    /** Angle of the ball's path leaving the launcher, degrees above horizontal.  [MEASURE] */
-    public static final double LAUNCH_ANGLE_DEG = 45.0;
-    /** Height of the ball when it leaves the launcher, inches above the floor tiles.  [MEASURE] */
-    public static final double LAUNCH_HEIGHT_IN = 12.0;
-    /** Height of the CENTER of the upward-facing CELL opening above the floor tiles, inches.
-     *  The manual gives the opening size (20 x 14 in) and the pivot axis (43.95 in) but NOT the opening
-     *  height; get it from the field CAD or measure a real field.  [MEASURE] */
-    public static final double TARGET_HEIGHT_IN = 36.0;
-    /** Diameter of the launcher flywheel, inches (96 mm = 3.78 in).  [MEASURE] */
-    public static final double LAUNCH_WHEEL_DIAMETER_IN = 96.0 / 25.4;
-    /** Ball exit speed divided by flywheel surface speed. A single wheel squeezing a ball against a fixed
-     *  hood is ideally 0.5; real launchers usually land between 0.4 and 0.7. THIS IS THE ONE KNOB YOU CALIBRATE:
-     *  if shots land short, lower it; if they fly long, raise it.  [CALIBRATE] */
-    public static final double WHEEL_TO_BALL_EFFICIENCY = 0.5;
-
-    private static final double GRAVITY_IN_PER_S2 = 386.09;
-    private static final double LAUNCHER_TICKS_PER_REV = 28.0;   // motor encoder, direct drive to the wheel
-
+    // Official goBILDA StarterBot example uses a 28-tick motor encoder and 1250 ticks/s target.
+    // This is the best supported starting speed for the stock launcher; actual shot consistency is field-dependent.
+    public static final double LAUNCHER_TICKS_PER_WHEEL_REV = 28.0;
     public static final int LAUNCHER_DEFAULT_VELOCITY = 1250;
     public static final int LAUNCHER_VELOCITY_STEP = 25;
     public static final double LAUNCHER_READY_MARGIN_FRACTION = 0.04;
@@ -116,43 +131,6 @@ public final class BioBuzzConfig {
     public static final double READY_STABLE_SEC = 0.10;    // must hold speed this long before feeding
     public static final double LAUNCHER_P = 40, LAUNCHER_I = 0, LAUNCHER_D = 0, LAUNCHER_F = 12.5;
     public static final double INTAKE_FEED_POWER = 0.8;    // intake power while feeding the launcher
-
-    /**
-     * Launcher velocity (encoder ticks/sec) needed to put the ball into the CELL from a given distance.
-     *
-     * Projectile motion, ball leaves at speed v and angle a from height h0 and must be at height H
-     * after traveling horizontal distance d:
-     *
-     *     H = h0 + d*tan(a) - g*d^2 / (2 * v^2 * cos^2(a))
-     *
-     * Solving for v:
-     *
-     *     v = sqrt( g*d^2 / (2 * cos^2(a) * (h0 + d*tan(a) - H)) )
-     *
-     * Then ball speed -> flywheel surface speed (divide by efficiency) -> wheel rev/s -> encoder ticks/s.
-     *
-     * "inches" is the camera's straight-line distance to the tags, used as the horizontal distance
-     * (the small height difference is ignored; the efficiency calibration absorbs the rest).
-     *
-     * If the launch angle can't reach the target from that close (d*tan(a) <= H - h0), no speed works at this
-     * fixed angle, so this returns the default speed; back up a little.
-     */
-    public static double velocityForDistance(double inches) {
-        double a = Math.toRadians(LAUNCH_ANGLE_DEG);
-        double rise = inches * Math.tan(a) - (TARGET_HEIGHT_IN - LAUNCH_HEIGHT_IN);
-        if (rise <= 0) return LAUNCHER_DEFAULT_VELOCITY;
-
-        double cos = Math.cos(a);
-        double ballSpeed = Math.sqrt(GRAVITY_IN_PER_S2 * inches * inches / (2.0 * cos * cos * rise)); // in/s
-        double surfaceSpeed = ballSpeed / WHEEL_TO_BALL_EFFICIENCY;
-        double revPerSec = surfaceSpeed / (Math.PI * LAUNCH_WHEEL_DIAMETER_IN);
-        return revPerSec * LAUNCHER_TICKS_PER_REV;
-    }
-
-    /** Closest shooting distance (inches) this launch angle can reach the target from. */
-    public static double minShootDistanceIn() {
-        return (TARGET_HEIGHT_IN - LAUNCH_HEIGHT_IN) / Math.tan(Math.toRadians(LAUNCH_ANGLE_DEG));
-    }
 
     // ==================================================================================
     //  TELEOP DRIVE FEEL   [TUNE]
