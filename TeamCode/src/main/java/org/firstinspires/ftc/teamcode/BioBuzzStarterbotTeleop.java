@@ -337,7 +337,7 @@ public abstract class BioBuzzStarterbotTeleop extends OpMode {
         feeding = launcherReady || force;
 
         if (feeding) {
-            windmillServo.setPower(0.5);
+            windmillServo.setPower(0.33);
             intakePower = Math.max(intakePower, BioBuzzConfig.INTAKE_FEED_POWER);
         } else {
             windmillServo.setPower(0);
